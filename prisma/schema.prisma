@@ -1,0 +1,107 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum Role {
+  USER
+  ADMIN
+  OWNER
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION // Registered, email not verified yet
+  ACTIVE
+  SUSPENDED // Temporary hold, can be re-activated by an admin
+  BANNED // Permanent
+  DEACTIVATED // Closed by the user
+}
+
+enum DevicePlatform {
+  ANDROID
+  IOS
+  WEB
+  WINDOWS
+  MACOS
+  LINUX
+}
+
+enum OtpType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+// ─────────────────────────────────────────────
+// MODELS
+// ─────────────────────────────────────────────
+
+model User {
+  id              String     @id @default(uuid())
+  email           String     @unique
+  phone           String?    @unique
+  fullName        String
+  passwordHash    String
+  avatarUrl       String?
+  role            Role       @default(USER)
+  status          UserStatus @default(PENDING_VERIFICATION)
+  statusReason    String?
+  isVerified      Boolean    @default(false)
+  emailVerifiedAt DateTime?
+  lastLoginAt     DateTime?
+  lastIpAddress   String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  sessions Session[]
+  otps     Otp[]
+
+  @@index([role])
+  @@index([status])
+  @@index([createdAt])
+  @@map("users")
+}
+
+model Session {
+  id               String         @id @default(uuid())
+  userId           String
+  refreshTokenId   String         @unique
+  refreshTokenHash String
+  deviceId         String?
+  deviceName       String?
+  platform         DevicePlatform @default(WEB)
+  ipAddress        String?
+  userAgent        String?
+  lastUsedAt       DateTime       @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime       @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Otp {
+  id        String   @id @default(uuid())
+  userId    String
+  type      OtpType
+  codeHash  String
+  attempts  Int      @default(0)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, type])
+  @@index([expiresAt])
+  @@map("otps")
+}
