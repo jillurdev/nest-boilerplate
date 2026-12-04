@@ -6,14 +6,18 @@ A clean, production-minded **NestJS 11 + Prisma 7 + PostgreSQL** starter. Clone 
 
 | Area | Details |
 | --- | --- |
-| **Auth** | Register, email OTP verification, login, refresh-token rotation, logout / logout-all, forgot / reset password. JWT in httpOnly cookies *or* `Authorization: Bearer` |
-| **Sessions** | One DB row per device (platform, device name, IP, user agent), revocable |
-| **Users** | `/users/me`, update profile, change password, admin list / get / change status |
-| **Security** | Helmet, CORS allow-list, global rate limit + stricter limits on auth routes, bcrypt, hashed refresh tokens & OTPs, anti user-enumeration |
-| **Roles** | `USER` / `ADMIN` / `OWNER` with `@Roles()` (OWNER passes every check) |
+| **Sign up** | Register → **6-digit email code** → verify → logged in immediately (first login, no extra step) |
+| **Login** | Email + password, **or passwordless with a 6-digit code** emailed to the user |
+| **Account** | Profile (bio, birthday, gender, country ...), settings (language, timezone, theme, notification prefs), change password, **change email with a code**, deactivate account, unique username + availability check |
+| **Sessions** | One DB row per device (platform, device name, IP). List / revoke one / log out all other devices. Refresh-token rotation |
+| **Notifications** | In-app notifications (list, unread count, read, read-all, delete) + push token registration (FCM/APNs) |
+| **Admin** | `/admin/*`: users (list, search, create, suspend / ban, change role, force logout), dashboard stats, audit log. Separate module and separate Swagger definition |
+| **Audit log** | Who did what (login, password change, role change ...), written by `AuditService.log()` |
+| **Roles** | Hierarchy `USER < STAFF < ADMIN < OWNER`. `@Roles(Role.STAFF)` means "STAFF or higher" |
+| **Security** | Helmet, CORS allow-list, global rate limit + stricter limits on auth routes, bcrypt, hashed refresh tokens & OTPs, OTP attempt limit + resend cooldown, anti user-enumeration |
 | **API shape** | One response envelope, one error envelope, request ids, pagination helper |
-| **DX** | Swagger (`/api/docs`, off in production), env validation (Joi), ESLint + Prettier, Jest, Dockerfile, docker-compose, DB seed |
-| **Mail** | Resend, with console fallback in dev (no API key needed) |
+| **DX** | Swagger with a **User API / Staff & Admin API dropdown** (`/api/docs`, off in production), env validation (Joi), ESLint + Prettier, Jest, Dockerfile, docker-compose, DB seed |
+| **Mail** | Resend, with console fallback in dev (no API key needed: codes are printed in the server console) |
 
 ## Quick start
 
@@ -42,32 +46,46 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 ```
 prisma/
-  schema.prisma            # User, Session, Otp (+ enums)
-  seed/                    # owner seed (OWNER_* env vars)
+  schema.prisma              # User, Profile, UserSettings, Session, Otp, Notification, DeviceToken, AuditLog
+  seed/                      # owner seed (OWNER_* env vars)
 src/
-  main.ts                  # bootstrap: helmet, cookies, validation, CORS, Swagger
-  app.module.ts            # wires modules + global guards / interceptor / filter
-  app.controller.ts        # GET /health
-  config/                  # typed `configs` object + Joi env validation
-  database/prisma/         # PrismaService (Prisma 7 + pg adapter), global module
+  main.ts                    # tiny: create app → configure → listen
+  app.module.ts              # wires modules + global guards / interceptor / filter
+  bootstrap/
+    app.setup.ts             # helmet, cookies, validation, CORS, prefix
+    swagger.setup.ts         # the dropdown definitions (User API / Staff & Admin API)
+  config/                    # typed `configs` object + Joi env validation
+  database/
+    prisma/                  # PrismaService (Prisma 7 + pg adapter), global module
+    selects/                 # reusable Prisma `select`s (auth / public / admin user)
   common/
-    constants/             # cookie names, regexes
-    decorators/            # @Public @Roles @CurrentUser @NormalizeEmail @Trim
-    dto/                   # PaginationQueryDto
-    enums/                 # re-exports Prisma enums (single source of truth)
-    filters/               # GlobalExceptionFilter + PrismaFilter
-    guards/                # RolesGuard
-    helpers/               # respond(), paginate()
-    interceptors/          # ResponseInterceptor
-    interfaces/            # AuthUser, JwtPayload
-    messages/              # AppMessages (all user-facing text)
-    middleware/            # request id
-    utils/                 # hashing, cookies, device & request helpers
+    constants/               # cookie names, regexes
+    decorators/              # @Public @Roles @CurrentUser @NormalizeEmail @Trim
+    dto/                     # PaginationQueryDto
+    enums/                   # re-exports Prisma enums (single source of truth)
+    filters/                 # GlobalExceptionFilter + PrismaFilter
+    guards/                  # RolesGuard (hierarchical)
+    helpers/                 # respond(), paginate()
+    interceptors/            # ResponseInterceptor
+    interfaces/              # AuthUser, JwtPayload
+    messages/                # AppMessages (all user-facing text)
+    middleware/              # request id
+    swagger/                 # @ApiAuth(), @ApiRoleAuth()
+    utils/                   # hashing, cookies, roles, device & request helpers
   modules/
-    auth/                  # controller, service, otp service, JWT strategy + guard, dto
-    users/                 # controller, service, select helpers, dto
-  shared/mail/             # MailService (Resend) + templates
-  types/express.d.ts       # typed req.user / req.id
+    health/                  # GET /health                              ┐
+    auth/                    # register, verify, login, code login ...  │
+    users/                   # /users/me: profile, settings, email,     ├─ User API
+                             #   deactivate, /users/me/sessions         │
+    notifications/           # /notifications + push devices           ┘
+    admin/                   #                                          ┐
+      users/                 # /admin/users (list, create, status ...)  ├─ Staff & Admin API
+      stats/                 # /admin/stats (dashboard numbers)         │
+      audit/                 # /admin/audit-logs                        ┘
+  shared/
+    mail/                    # MailService (Resend) + templates
+    audit/                   # AuditService (global): AuditService.log({...})
+  types/express.d.ts         # typed req.user / req.id
 ```
 
 ## Conventions
@@ -94,35 +112,112 @@ Return a plain value and it becomes `data`. Use `respond(data, "message")` to se
 
 **Rate limits.** Global default comes from `THROTTLE_*`. Override a single route with `@Throttle({ default: { limit: 5, ttl: 60_000 } })` (ttl is in **milliseconds**).
 
+## Swagger: User API vs Staff & Admin API
+
+Open `/api/docs`. The dropdown at the top (**Select a definition**) switches between:
+
+| Definition | Contains | Source |
+| --- | --- | --- |
+| 👤 **User API** | Health, Auth, Profile, Sessions, Notifications | `HealthModule`, `AuthModule`, `UsersModule` |
+| 🛡️ **Staff & Admin API** | Users Management, Dashboard, Audit Logs (`/admin/*`) | `AdminModule` |
+
+Definitions are listed in `src/bootstrap/swagger.setup.ts`. Anything you put inside `AdminModule` shows up under the admin definition automatically; to add a third API (e.g. "Partner API"), add one entry to `DEFINITIONS`.
+
+Use `@ApiAuth()` on user routes and `@ApiRoleAuth("ADMIN")` on role-protected routes so Swagger shows the padlock and the 401 / 403 responses.
+
+## Roles
+
+| Role | Can do |
+| --- | --- |
+| `USER` | Own profile |
+| `STAFF` | + read users in `/admin/users` |
+| `ADMIN` | + create users, suspend / ban / re-activate users ranked below them, force logout |
+| `OWNER` | + change roles (USER / STAFF / ADMIN). Created by `npm run db:seed`, cannot be assigned or modified via the API |
+
+Put `@Roles(Role.STAFF)` on an admin controller and override single routes with `@Roles(Role.ADMIN)`.
+
 ## Adding a feature module
 
-```bash
-nest g module modules/posts
-nest g controller modules/posts --no-spec
-nest g service modules/posts --no-spec
-```
+User-facing part: `modules/posts/` (module, controller, service, `dto/`) → import it in `app.module.ts` and add it to the User API in `swagger.setup.ts`.
+Staff-facing part: `modules/admin/posts/` (own controller at `admin/posts`, `@Roles(Role.STAFF)`) → import it in `AdminModule`. It appears in the admin dropdown by itself.
 
 1. Add the model to `prisma/schema.prisma`, then `npm run db:migrate -- --name add_posts`.
-2. Put DTOs in `modules/posts/dto/*.dto.ts` (Swagger picks them up automatically via the Nest CLI plugin).
+2. DTOs go in `dto/*.dto.ts` (Swagger reads them automatically via the Nest CLI plugin).
 3. Services return `respond(...)` / `paginate(...)`; messages go in `AppMessages`.
-4. Import `PostsModule` in `app.module.ts`.
 
 ## Auth flow cheat-sheet
 
-| Endpoint | Purpose |
-| --- | --- |
-| `POST /auth/register` | Create account (sends OTP when `REQUIRE_EMAIL_VERIFICATION=true`) |
-| `POST /auth/verify-email` | `{ email, otp }` → account becomes ACTIVE |
-| `POST /auth/resend-otp` | `{ email }` |
-| `POST /auth/login` | Sets cookies **and** returns `{ user, accessToken, refreshToken }` |
-| `POST /auth/refresh` | Rotates tokens (cookie, or `{ refreshToken }` body for mobile) |
-| `POST /auth/logout` | Revokes this device's session |
-| `POST /auth/logout-all` | Revokes every session |
-| `POST /auth/forgot-password` / `reset-password` | OTP based reset, logs out everywhere |
+**Sign up (first time)**
+
+```
+POST /auth/register        { fullName, email, password, username?, phone? }   → 6-digit code emailed
+POST /auth/verify-email    { email, otp, deviceId? }                          → account ACTIVE + logged in (cookies + tokens)
+POST /auth/resend-otp      { email }                                          → new code (60 s cooldown)
+GET  /auth/check-username?username=jillur_21                                  → { available }
+```
+
+**Log in**
+
+```
+POST /auth/login                  { email, password, deviceId? }
+POST /auth/login/request-code     { email }                 → 6-digit code emailed (always 200)
+POST /auth/login/verify-code      { email, otp, deviceId? } → logged in
+```
+
+**Session**
+
+```
+POST /auth/refresh      cookie, or { refreshToken } for mobile → rotates tokens
+POST /auth/logout       this device
+POST /auth/logout-all   every device
+POST /auth/forgot-password  { email }                          → 6-digit code
+POST /auth/reset-password   { email, otp, newPassword }        → logs out everywhere
+```
+
+**My account (`/users/me`)**
+
+```
+GET    /users/me                     user + profile + settings
+PATCH  /users/me                     update account + profile fields (send null to clear)
+GET    /users/me/settings            PATCH /users/me/settings
+PATCH  /users/me/password            logs out everywhere
+POST   /users/me/email/request-change   { newEmail, password }  → code sent to the NEW email
+POST   /users/me/email/confirm-change   { otp }
+POST   /users/me/deactivate          { password }  (soft delete, admin can restore)
+GET    /users/me/sessions            DELETE /users/me/sessions/:id    DELETE /users/me/sessions/others
+```
+
+**Notifications (`/notifications`)**
+
+```
+GET /notifications?unreadOnly=true     (meta.unreadCount included)
+GET /notifications/unread-count        PATCH /notifications/read-all
+PATCH /notifications/:id/read          DELETE /notifications/:id
+POST|DELETE /notifications/devices     register / remove an FCM/APNs token   GET /notifications/devices
+```
+
+Create a notification from any service with `notificationsService.notify(userId, { title, body, type? })`.
+
+**Admin (`/admin`)** — `GET /admin/users`, `POST /admin/users`, `GET /admin/users/:id`, `PATCH /admin/users/:id/status`, `PATCH /admin/users/:id/role`, `GET|DELETE /admin/users/:id/sessions`, `GET /admin/stats`, `GET /admin/audit-logs`.
 
 Web apps should rely on the httpOnly cookies and ignore the tokens in the body; mobile apps store the tokens securely and send `Authorization: Bearer <accessToken>`.
 
 Access tokens are stateless and short-lived (default 15 min), so a logout takes full effect when the access token expires. A suspended / banned user is blocked immediately because status is checked in the DB on every request.
+
+**Codes:** 6 digits (`OTP_LENGTH`), valid `OTP_EXPIRES_MINUTES` (10), max `OTP_MAX_ATTEMPTS` (5) tries, one new code per `OTP_RESEND_COOLDOWN_SECONDS` (60). Only a keyed hash is stored. Wrong email and wrong code give the same error, so attackers can't discover which emails are registered.
+
+## Audit log
+
+```ts
+await this.audit.log({
+  action: AUDIT_ACTIONS.ADMIN_USER_ROLE_CHANGED, // add your own in common/constants/audit-actions.ts
+  actorId: actor.id,
+  targetType: "User",
+  targetId: id,
+  metadata: { from: "USER", to: "STAFF" },
+  ipAddress: getClientIp(req),
+});
+```
 
 ## Scripts
 

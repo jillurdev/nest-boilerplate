@@ -40,3 +40,35 @@ export const passwordResetEmail = (name: string, code: string) => ({
 	),
 	text: `Hi ${name}, your password reset code is ${code}. It expires in ${configs.otp.expiresMinutes} minutes.`,
 });
+
+export const loginCodeEmail = (name: string, code: string) => ({
+	subject: "Your login code",
+	html: layout(
+		`Hi ${escapeHtml(name)}!`,
+		`<p>Use this code to log in:</p>
+     ${codeBlock(code)}
+     <p>It expires in ${configs.otp.expiresMinutes} minutes. If you didn't try to log in, you can ignore this email.</p>`,
+	),
+	text: `Hi ${name}, your login code is ${code}. It expires in ${configs.otp.expiresMinutes} minutes.`,
+});
+
+export const emailChangeEmail = (name: string, code: string) => ({
+	subject: "Confirm your new email address",
+	html: layout(
+		`Hi ${escapeHtml(name)}!`,
+		`<p>Use this code to confirm your new email address:</p>
+     ${codeBlock(code)}
+     <p>It expires in ${configs.otp.expiresMinutes} minutes. If you didn't request this, you can ignore this email.</p>`,
+	),
+	text: `Hi ${name}, your email change code is ${code}. It expires in ${configs.otp.expiresMinutes} minutes.`,
+});
+
+export const passwordChangedEmail = (name: string) => ({
+	subject: "Your password was changed",
+	html: layout(
+		`Hi ${escapeHtml(name)}!`,
+		`<p>Your password was just changed and all devices were logged out.</p>
+     <p>If this wasn't you, reset your password immediately.</p>`,
+	),
+	text: `Hi ${name}, your password was just changed and all devices were logged out. If this wasn't you, reset your password immediately.`,
+});

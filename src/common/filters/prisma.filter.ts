@@ -50,6 +50,13 @@ export class PrismaFilter {
 					};
 				}
 
+				if (fields.includes("username")) {
+					return {
+						status: HttpStatus.CONFLICT,
+						message: AppMessages.user.usernameExists,
+					};
+				}
+
 				if (fields.includes("phone")) {
 					return {
 						status: HttpStatus.CONFLICT,

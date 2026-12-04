@@ -30,6 +30,8 @@ export async function seedOwner(prisma: PrismaClient) {
 			status: UserStatus.ACTIVE,
 			isVerified: true,
 			emailVerifiedAt: new Date(),
+			profile: { create: {} },
+			settings: { create: {} },
 		},
 		update: {
 			role: Role.OWNER,

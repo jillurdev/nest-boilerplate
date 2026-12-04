@@ -4,15 +4,18 @@ import { ConfigModule } from "@nestjs/config";
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 
-import { AppController } from "./app.controller";
 import { RolesGuard } from "./common/guards";
 import { GlobalExceptionFilter } from "./common/filters";
 import { ResponseInterceptor } from "./common/interceptors";
 import { configs, envValidationSchema } from "./config";
 import { PrismaModule } from "./database/prisma/prisma.module";
+import { AdminModule } from "./modules/admin/admin.module";
 import { AuthModule } from "./modules/auth/auth.module";
 import { JwtAuthGuard } from "./modules/auth/guards/jwt-auth.guard";
+import { HealthModule } from "./modules/health/health.module";
+import { NotificationsModule } from "./modules/notifications/notifications.module";
 import { UsersModule } from "./modules/users/users.module";
+import { AuditModule } from "./shared/audit/audit.module";
 import { MailModule } from "./shared/mail/mail.module";
 
 @Module({
@@ -39,13 +42,17 @@ import { MailModule } from "./shared/mail/mail.module";
 		// Infrastructure
 		PrismaModule,
 		MailModule,
+		AuditModule,
 
-		// Feature modules — add yours here
+		// User-facing API
+		HealthModule,
 		AuthModule,
 		UsersModule,
-	],
+		NotificationsModule,
 
-	controllers: [AppController],
+		// Staff & admin API (/admin/*) — add yours here
+		AdminModule,
+	],
 
 	providers: [
 		// Guards run in this order: rate limit → authentication → authorization

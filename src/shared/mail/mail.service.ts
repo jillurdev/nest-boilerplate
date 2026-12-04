@@ -2,7 +2,13 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Resend } from "resend";
 
 import { configs } from "@/config";
-import { passwordResetEmail, verificationEmail } from "./mail.templates";
+import {
+	emailChangeEmail,
+	loginCodeEmail,
+	passwordChangedEmail,
+	passwordResetEmail,
+	verificationEmail,
+} from "./mail.templates";
 
 interface MailContent {
 	subject: string;
@@ -33,6 +39,18 @@ export class MailService {
 
 	sendPasswordResetEmail(to: string, name: string, code: string) {
 		return this.send(to, passwordResetEmail(name, code));
+	}
+
+	sendLoginCodeEmail(to: string, name: string, code: string) {
+		return this.send(to, loginCodeEmail(name, code));
+	}
+
+	sendEmailChangeCode(to: string, name: string, code: string) {
+		return this.send(to, emailChangeEmail(name, code));
+	}
+
+	sendPasswordChangedEmail(to: string, name: string) {
+		return this.send(to, passwordChangedEmail(name));
 	}
 
 	/** Never throws: a mail outage must not break the request. Returns success. */

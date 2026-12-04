@@ -9,6 +9,9 @@ export const NormalizeEmail = () =>
 		),
 	);
 
+/** Same as NormalizeEmail, named for usernames. */
+export const Lowercase = NormalizeEmail;
+
 /** Trims a string before validation. */
 export const Trim = () =>
 	applyDecorators(

@@ -12,8 +12,9 @@ datasource db {
 
 enum Role {
   USER
-  ADMIN
-  OWNER
+  STAFF // Support / moderation: read-only access to the admin panel
+  ADMIN // Manages users
+  OWNER // Full control, only one per project
 }
 
 enum UserStatus {
@@ -22,6 +23,19 @@ enum UserStatus {
   SUSPENDED // Temporary hold, can be re-activated by an admin
   BANNED // Permanent
   DEACTIVATED // Closed by the user
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+enum ThemeMode {
+  SYSTEM
+  LIGHT
+  DARK
 }
 
 enum DevicePlatform {
@@ -34,17 +48,27 @@ enum DevicePlatform {
 }
 
 enum OtpType {
-  EMAIL_VERIFICATION
+  EMAIL_VERIFICATION // Sent on register
+  LOGIN // Passwordless login with a 6-digit code
   PASSWORD_RESET
+  EMAIL_CHANGE // Sent to the NEW address (stored in Otp.target)
+}
+
+enum NotificationType {
+  SYSTEM
+  ACCOUNT
+  SECURITY
+  PROMOTION
 }
 
 // ─────────────────────────────────────────────
-// MODELS
+// USER
 // ─────────────────────────────────────────────
 
 model User {
   id              String     @id @default(uuid())
   email           String     @unique
+  username        String?    @unique
   phone           String?    @unique
   fullName        String
   passwordHash    String
@@ -56,17 +80,64 @@ model User {
   emailVerifiedAt DateTime?
   lastLoginAt     DateTime?
   lastIpAddress   String?
+  deletedAt       DateTime? // Set when the account is deactivated
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
 
-  sessions Session[]
-  otps     Otp[]
+  profile       Profile?
+  settings      UserSettings?
+  sessions      Session[]
+  otps          Otp[]
+  notifications Notification[]
+  deviceTokens  DeviceToken[]
+  auditLogs     AuditLog[]
 
   @@index([role])
   @@index([status])
   @@index([createdAt])
   @@map("users")
 }
+
+/// Personal details (1:1 with User)
+model Profile {
+  id          String    @id @default(uuid())
+  userId      String    @unique
+  bio         String?
+  dateOfBirth DateTime?
+  gender      Gender?
+  country     String?
+  city        String?
+  address     String?
+  website     String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("profiles")
+}
+
+/// App preferences (1:1 with User)
+model UserSettings {
+  id                 String    @id @default(uuid())
+  userId             String    @unique
+  language           String    @default("en")
+  timezone           String    @default("UTC")
+  theme              ThemeMode @default(SYSTEM)
+  emailNotifications Boolean   @default(true)
+  pushNotifications  Boolean   @default(true)
+  marketingEmails    Boolean   @default(false)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_settings")
+}
+
+// ─────────────────────────────────────────────
+// AUTH
+// ─────────────────────────────────────────────
 
 model Session {
   id               String         @id @default(uuid())
@@ -90,11 +161,14 @@ model Session {
   @@map("sessions")
 }
 
+/// One active 6-digit code per (user, type). Only a keyed hash is stored.
 model Otp {
   id        String   @id @default(uuid())
   userId    String
   type      OtpType
   codeHash  String
+  /// Extra data tied to the code, e.g. the new email for EMAIL_CHANGE
+  target    String?
   attempts  Int      @default(0)
   expiresAt DateTime
   createdAt DateTime @default(now())
@@ -104,4 +178,64 @@ model Otp {
   @@unique([userId, type])
   @@index([expiresAt])
   @@map("otps")
+}
+
+// ─────────────────────────────────────────────
+// NOTIFICATIONS
+// ─────────────────────────────────────────────
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  type      NotificationType @default(SYSTEM)
+  title     String
+  body      String
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+/// Push tokens (FCM / APNs). Sending is up to your project; this stores them.
+model DeviceToken {
+  id         String         @id @default(uuid())
+  userId     String
+  token      String         @unique
+  platform   DevicePlatform
+  deviceId   String?
+  createdAt  DateTime       @default(now())
+  lastUsedAt DateTime       @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+// ─────────────────────────────────────────────
+// AUDIT
+// ─────────────────────────────────────────────
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorId    String?
+  action     String // e.g. "auth.login", "admin.user.status_changed"
+  targetType String? // e.g. "User"
+  targetId   String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId])
+  @@index([action])
+  @@index([targetType, targetId])
+  @@index([createdAt])
+  @@map("audit_logs")
 }

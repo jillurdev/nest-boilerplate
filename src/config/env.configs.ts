@@ -67,6 +67,7 @@ export const configs = {
 		length: Number(e.OTP_LENGTH || 6),
 		expiresMinutes: Number(e.OTP_EXPIRES_MINUTES || 10),
 		maxAttempts: Number(e.OTP_MAX_ATTEMPTS || 5),
+		resendCooldownSeconds: Number(e.OTP_RESEND_COOLDOWN_SECONDS || 60),
 	},
 
 	// ─── Mail (Resend) ───────────────────────

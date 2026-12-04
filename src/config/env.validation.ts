@@ -30,6 +30,7 @@ export const envValidationSchema = Joi.object({
 	OTP_LENGTH: Joi.number().integer().min(4).max(8).default(6),
 	OTP_EXPIRES_MINUTES: Joi.number().integer().min(1).default(10),
 	OTP_MAX_ATTEMPTS: Joi.number().integer().min(1).default(5),
+	OTP_RESEND_COOLDOWN_SECONDS: Joi.number().integer().min(0).default(60),
 
 	RESEND_API_KEY: Joi.string().allow("").optional(),
 	MAIL_FROM: Joi.string().optional(),

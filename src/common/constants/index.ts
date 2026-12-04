@@ -12,3 +12,10 @@ export const PASSWORD_MESSAGE =
 export const PHONE_REGEX = /^\+?[1-9]\d{6,14}$/;
 export const PHONE_MESSAGE =
 	"Phone number must be a valid international number, e.g. +8801712345678";
+
+/** 3-20 chars: lowercase letters, numbers and underscores. */
+export const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
+export const USERNAME_MESSAGE =
+	"Username must be 3-20 characters: lowercase letters, numbers and underscores only";
+
+export * from "./audit-actions";

@@ -1,60 +1,135 @@
 import {
 	BadRequestException,
 	ForbiddenException,
+	HttpException,
+	HttpStatus,
 	Injectable,
 	NotFoundException,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { Request } from "express";
 
-import { Role, UserStatus } from "@/common/enums";
-import { paginate, respond } from "@/common/helpers";
+import { AUDIT_ACTIONS } from "@/common/constants";
+import { NotificationType, OtpType, Role, UserStatus } from "@/common/enums";
+import { respond } from "@/common/helpers";
 import { AuthUser } from "@/common/interfaces/auth-user.interface";
 import { AppMessages } from "@/common/messages/app.messages";
 import { comparePassword, hashPassword } from "@/common/utils/hash.util";
+import { getClientIp } from "@/common/utils/request.util";
 import { PrismaService } from "@/database/prisma/prisma.service";
+import {
+	meUserSelect,
+	publicUserSelect,
+	settingsSelect,
+} from "@/database/selects/user.select";
+import { OtpService } from "@/modules/auth/otp.service";
+import { NotificationsService } from "@/modules/notifications/notifications.service";
+import { AuditService } from "@/shared/audit/audit.service";
+import { MailService } from "@/shared/mail/mail.service";
 
 import { ChangePasswordDto } from "./dto/change-password.dto";
-import { ListUsersQueryDto } from "./dto/list-users-query.dto";
+import { ConfirmEmailChangeDto } from "./dto/confirm-email-change.dto";
+import { DeactivateAccountDto } from "./dto/deactivate-account.dto";
+import { RequestEmailChangeDto } from "./dto/request-email-change.dto";
 import { UpdateProfileDto } from "./dto/update-profile.dto";
-import { UpdateUserStatusDto } from "./dto/update-user-status.dto";
-import { publicUserSelect } from "./users.select";
+import { UpdateSettingsDto } from "./dto/update-settings.dto";
 
+/** Everything a logged-in user can do with their OWN account. */
 @Injectable()
 export class UsersService {
-	constructor(private readonly prisma: PrismaService) {}
+	constructor(
+		private readonly prisma: PrismaService,
+		private readonly otp: OtpService,
+		private readonly mail: MailService,
+		private readonly audit: AuditService,
+		private readonly notifications: NotificationsService,
+	) {}
 
-	// ─── Current user ─────────────────────────────────────────────
+	// ═══════════════════════════════════════════════════════════════
+	// Profile
+	// ═══════════════════════════════════════════════════════════════
 
 	async getMe(userId: string) {
-		return respond(
-			await this.findPublicOrThrow(userId),
-			AppMessages.user.retrieved,
-		);
+		const user = await this.prisma.user.findUnique({
+			where: { id: userId },
+			select: meUserSelect,
+		});
+
+		if (!user) throw new NotFoundException(AppMessages.user.notFound);
+
+		return respond(user, AppMessages.user.retrieved);
 	}
 
 	async updateMe(userId: string, dto: UpdateProfileDto) {
-		if (dto.phone) {
-			const owner = await this.prisma.user.findUnique({
-				where: { phone: dto.phone },
-				select: { id: true },
-			});
+		await this.prisma.assertUserFieldsAvailable(
+			{ phone: dto.phone, username: dto.username },
+			userId,
+		);
 
-			if (owner && owner.id !== userId) {
-				throw new BadRequestException(AppMessages.user.phoneExists);
-			}
-		}
+		// Account fields live on User, personal details on Profile
+		const profileData: Prisma.ProfileUpdateInput = {
+			bio: dto.bio,
+			dateOfBirth: dto.dateOfBirth,
+			gender: dto.gender,
+			country: dto.country,
+			city: dto.city,
+			address: dto.address,
+			website: dto.website,
+		};
 
 		const user = await this.prisma.user.update({
 			where: { id: userId },
-			data: dto,
-			select: publicUserSelect,
+			data: {
+				// fullName is required: ignore `null`, only apply a real value
+				fullName: dto.fullName ?? undefined,
+				username: dto.username,
+				phone: dto.phone,
+				avatarUrl: dto.avatarUrl,
+				profile: {
+					upsert: {
+						create: profileData as Prisma.ProfileCreateWithoutUserInput,
+						update: profileData,
+					},
+				},
+			},
+			select: meUserSelect,
 		});
 
 		return respond(user, AppMessages.user.updated);
 	}
 
+	// ═══════════════════════════════════════════════════════════════
+	// Settings
+	// ═══════════════════════════════════════════════════════════════
+
+	async getSettings(userId: string) {
+		const settings = await this.prisma.userSettings.upsert({
+			where: { userId },
+			create: { userId },
+			update: {},
+			select: settingsSelect,
+		});
+
+		return respond(settings, AppMessages.user.settingsRetrieved);
+	}
+
+	async updateSettings(userId: string, dto: UpdateSettingsDto) {
+		const settings = await this.prisma.userSettings.upsert({
+			where: { userId },
+			create: { userId, ...dto },
+			update: dto,
+			select: settingsSelect,
+		});
+
+		return respond(settings, AppMessages.user.settingsUpdated);
+	}
+
+	// ═══════════════════════════════════════════════════════════════
+	// Password
+	// ═══════════════════════════════════════════════════════════════
+
 	/** Changes the password and revokes every session (forces a fresh login). */
-	async changePassword(userId: string, dto: ChangePasswordDto) {
+	async changePassword(userId: string, dto: ChangePasswordDto, req: Request) {
 		const user = await this.prisma.findUserByIdOrThrow(userId);
 
 		if (!(await comparePassword(dto.currentPassword, user.passwordHash))) {
@@ -78,101 +153,150 @@ export class UsersService {
 			}),
 		]);
 
+		await this.audit.log({
+			action: AUDIT_ACTIONS.PASSWORD_CHANGED,
+			actorId: userId,
+			targetType: "User",
+			targetId: userId,
+			ipAddress: getClientIp(req),
+		});
+		await this.notifications.notify(userId, {
+			type: NotificationType.SECURITY,
+			title: AppMessages.notification.passwordChangedTitle,
+			body: AppMessages.notification.passwordChangedBody,
+		});
+		void this.mail.sendPasswordChangedEmail(user.email, user.fullName);
+
 		return respond(null, AppMessages.user.passwordChanged);
 	}
 
-	// ─── Admin ────────────────────────────────────────────────────
+	// ═══════════════════════════════════════════════════════════════
+	// Email change (code is sent to the NEW address)
+	// ═══════════════════════════════════════════════════════════════
 
-	async list(query: ListUsersQueryDto) {
-		const { search, role, status } = query;
+	async requestEmailChange(userId: string, dto: RequestEmailChangeDto) {
+		const user = await this.prisma.findUserByIdOrThrow(userId);
 
-		const where: Prisma.UserWhereInput = {
-			...(role && { role }),
-			...(status && { status }),
-			...(search && {
-				OR: [
-					{ fullName: { contains: search, mode: "insensitive" } },
-					{ email: { contains: search, mode: "insensitive" } },
-					{ phone: { contains: search } },
-				],
-			}),
-		};
+		if (!(await comparePassword(dto.password, user.passwordHash))) {
+			throw new BadRequestException(AppMessages.user.incorrectPassword);
+		}
 
-		const [items, total] = await this.prisma.$transaction([
-			this.prisma.user.findMany({
-				where,
-				select: publicUserSelect,
-				orderBy: { createdAt: query.sortOrder },
-				skip: query.skip,
-				take: query.limit,
-			}),
-			this.prisma.user.count({ where }),
-		]);
+		if (dto.newEmail === user.email) {
+			throw new BadRequestException(AppMessages.user.emailChangeSame);
+		}
 
-		return paginate(items, total, query, AppMessages.user.listRetrieved);
-	}
+		await this.prisma.assertUserFieldsAvailable(
+			{ email: dto.newEmail },
+			userId,
+		);
 
-	async getById(id: string) {
+		const code = await this.otp.issue(
+			userId,
+			OtpType.EMAIL_CHANGE,
+			dto.newEmail,
+		);
+
+		if (!code) {
+			throw new HttpException(
+				AppMessages.auth.otpCooldown,
+				HttpStatus.TOO_MANY_REQUESTS,
+			);
+		}
+
+		await this.mail.sendEmailChangeCode(dto.newEmail, user.fullName, code);
+
 		return respond(
-			await this.findPublicOrThrow(id),
-			AppMessages.user.retrieved,
+			{ newEmail: dto.newEmail },
+			AppMessages.user.emailChangeSent,
 		);
 	}
 
-	async updateStatus(actor: AuthUser, id: string, dto: UpdateUserStatusDto) {
-		if (actor.id === id) {
-			throw new ForbiddenException(AppMessages.user.cannotModifySelf);
+	async confirmEmailChange(
+		userId: string,
+		dto: ConfirmEmailChangeDto,
+		req: Request,
+	) {
+		const { target: newEmail } = await this.otp.verify(
+			userId,
+			OtpType.EMAIL_CHANGE,
+			dto.otp,
+		);
+
+		if (!newEmail) {
+			throw new BadRequestException(AppMessages.auth.otpInvalid);
 		}
 
-		const target = await this.prisma.findUserByIdOrThrow(id);
+		// Someone may have registered this address while the code was pending
+		await this.prisma.assertUserFieldsAvailable({ email: newEmail }, userId);
 
-		if (target.role === Role.OWNER) {
-			throw new ForbiddenException(AppMessages.user.cannotModifyOwner);
-		}
+		const before = await this.prisma.findUserByIdOrThrow(userId);
 
-		if (target.role === Role.ADMIN && actor.role !== Role.OWNER) {
-			throw new ForbiddenException(AppMessages.user.cannotModifyAdmin);
-		}
-
-		const updated = await this.prisma.$transaction(async tx => {
-			const user = await tx.user.update({
-				where: { id },
-				data: {
-					status: dto.status,
-					statusReason:
-						dto.status === UserStatus.ACTIVE ? null : (dto.reason ?? null),
-					// Activating a never-verified account implies it is trusted
-					...(dto.status === UserStatus.ACTIVE && !target.isVerified
-						? { isVerified: true, emailVerifiedAt: new Date() }
-						: {}),
-				},
-				select: publicUserSelect,
-			});
-
-			// Anything other than ACTIVE kicks the user out of every device
-			if (dto.status !== UserStatus.ACTIVE) {
-				await tx.session.updateMany({
-					where: { userId: id, revokedAt: null },
-					data: { revokedAt: new Date() },
-				});
-			}
-
-			return user;
-		});
-
-		return respond(updated, AppMessages.user.statusUpdated);
-	}
-
-	// ─── Internal ─────────────────────────────────────────────────
-
-	private async findPublicOrThrow(id: string) {
-		const user = await this.prisma.user.findUnique({
-			where: { id },
+		const user = await this.prisma.user.update({
+			where: { id: userId },
+			data: { email: newEmail, isVerified: true, emailVerifiedAt: new Date() },
 			select: publicUserSelect,
 		});
 
-		if (!user) throw new NotFoundException(AppMessages.user.notFound);
+		await this.audit.log({
+			action: AUDIT_ACTIONS.EMAIL_CHANGED,
+			actorId: userId,
+			targetType: "User",
+			targetId: userId,
+			metadata: { from: before.email, to: newEmail },
+			ipAddress: getClientIp(req),
+		});
+		await this.notifications.notify(userId, {
+			type: NotificationType.SECURITY,
+			title: AppMessages.notification.emailChangedTitle,
+			body: AppMessages.notification.emailChangedBody,
+		});
 
-		return user;
+		return respond(user, AppMessages.user.emailChanged);
+	}
+
+	// ═══════════════════════════════════════════════════════════════
+	// Deactivate account
+	// ═══════════════════════════════════════════════════════════════
+
+	/**
+	 * Soft-deletes the account: status DEACTIVATED, all sessions revoked.
+	 * Data is kept; an admin can re-activate it from the Staff & Admin API.
+	 */
+	async deactivate(actor: AuthUser, dto: DeactivateAccountDto, req: Request) {
+		if (actor.role === Role.OWNER) {
+			throw new ForbiddenException(AppMessages.user.ownerCannotDeactivate);
+		}
+
+		const user = await this.prisma.findUserByIdOrThrow(actor.id);
+
+		if (!(await comparePassword(dto.password, user.passwordHash))) {
+			throw new BadRequestException(AppMessages.user.incorrectPassword);
+		}
+
+		await this.prisma.$transaction([
+			this.prisma.user.update({
+				where: { id: actor.id },
+				data: {
+					status: UserStatus.DEACTIVATED,
+					statusReason: "Deactivated by the user",
+					deletedAt: new Date(),
+				},
+			}),
+			this.prisma.session.updateMany({
+				where: { userId: actor.id, revokedAt: null },
+				data: { revokedAt: new Date() },
+			}),
+			this.prisma.deviceToken.deleteMany({ where: { userId: actor.id } }),
+		]);
+
+		await this.audit.log({
+			action: AUDIT_ACTIONS.ACCOUNT_DEACTIVATED,
+			actorId: actor.id,
+			targetType: "User",
+			targetId: actor.id,
+			ipAddress: getClientIp(req),
+		});
+
+		return respond(null, AppMessages.user.deactivated);
 	}
 }

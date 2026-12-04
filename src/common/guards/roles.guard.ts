@@ -11,7 +11,12 @@ import { Request } from "express";
 import { ROLES_KEY } from "../decorators/roles.decorator";
 import { Role } from "../enums";
 import { AppMessages } from "../messages/app.messages";
+import { hasMinRole } from "../utils/role.util";
 
+/**
+ * Hierarchical: USER < STAFF < ADMIN < OWNER.
+ * `@Roles(Role.STAFF)` means "STAFF or higher".
+ */
 @Injectable()
 export class RolesGuard implements CanActivate {
 	constructor(private readonly reflector: Reflector) {}
@@ -32,12 +37,11 @@ export class RolesGuard implements CanActivate {
 			throw new UnauthorizedException(AppMessages.auth.unauthorized);
 		}
 
-		// OWNER can do everything
-		if (user.role === Role.OWNER) {
-			return true;
-		}
+		const allowed = requiredRoles.some(required =>
+			hasMinRole(user.role, required),
+		);
 
-		if (!requiredRoles.includes(user.role)) {
+		if (!allowed) {
 			throw new ForbiddenException(AppMessages.general.forbidden);
 		}
 

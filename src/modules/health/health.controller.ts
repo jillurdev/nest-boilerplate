@@ -1,5 +1,5 @@
 import { Controller, Get } from "@nestjs/common";
-import { ApiTags } from "@nestjs/swagger";
+import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import { SkipThrottle } from "@nestjs/throttler";
 
 import { Public } from "@/common/decorators";
@@ -8,14 +8,15 @@ import { configs } from "@/config";
 import { PrismaService } from "@/database/prisma/prisma.service";
 
 @ApiTags("Health")
-@Controller()
-export class AppController {
+@Controller("health")
+export class HealthController {
 	constructor(private readonly prisma: PrismaService) {}
 
 	/** Liveness + database check, handy for Docker / load balancers. */
+	@ApiOperation({ summary: "Server and database health" })
 	@Public()
 	@SkipThrottle()
-	@Get("health")
+	@Get()
 	async check() {
 		await this.prisma.$queryRaw`SELECT 1`;
 

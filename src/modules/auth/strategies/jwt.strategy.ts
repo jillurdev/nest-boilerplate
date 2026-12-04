@@ -14,7 +14,7 @@ import { JwtPayload } from "@/common/interfaces/jwt-payload.interface";
 import { AppMessages } from "@/common/messages/app.messages";
 import { configs } from "@/config";
 import { PrismaService } from "@/database/prisma/prisma.service";
-import { authUserSelect } from "@/modules/users/users.select";
+import { authUserSelect } from "@/database/selects/user.select";
 
 /** Reads the access token from the httpOnly cookie or the Authorization header. */
 @Injectable()
@@ -43,7 +43,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
 		switch (user.status) {
 			case UserStatus.ACTIVE:
-				return user;
+				return { ...user, sessionId: payload.sid };
 			case UserStatus.PENDING_VERIFICATION:
 				throw new ForbiddenException(
 					AppMessages.auth.accountPendingVerification,

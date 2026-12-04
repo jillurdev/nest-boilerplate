@@ -12,8 +12,10 @@ import {
 	PASSWORD_REGEX,
 	PHONE_MESSAGE,
 	PHONE_REGEX,
+	USERNAME_MESSAGE,
+	USERNAME_REGEX,
 } from "@/common/constants";
-import { NormalizeEmail, Trim } from "@/common/decorators";
+import { Lowercase, NormalizeEmail, Trim } from "@/common/decorators";
 
 export class RegisterDto {
 	@Trim()
@@ -25,6 +27,12 @@ export class RegisterDto {
 	@NormalizeEmail()
 	@IsEmail()
 	email: string;
+
+	/** Optional unique handle, e.g. `jillur_21` */
+	@IsOptional()
+	@Lowercase()
+	@Matches(USERNAME_REGEX, { message: USERNAME_MESSAGE })
+	username?: string;
 
 	@IsOptional()
 	@Matches(PHONE_REGEX, { message: PHONE_MESSAGE })

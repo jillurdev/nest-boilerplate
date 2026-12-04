@@ -9,4 +9,6 @@ export interface AuthUser {
 	status: UserStatus;
 	isVerified: boolean;
 	avatarUrl: string | null;
+	/** The current session's refreshTokenId (from the access token). */
+	sessionId: string;
 }
