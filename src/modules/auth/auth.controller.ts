@@ -69,8 +69,8 @@ export class AuthController {
 	@Throttle(STRICT)
 	@HttpCode(HttpStatus.OK)
 	@Post("resend-otp")
-	resendOtp(@Body() dto: EmailDto) {
-		return this.authService.resendVerificationOtp(dto);
+	resendOtp(@Body() dto: EmailDto, @Req() req: Request) {
+		return this.authService.resendVerificationOtp(dto, req);
 	}
 
 	@ApiOperation({ summary: "Is this username available?" })
@@ -105,8 +105,8 @@ export class AuthController {
 	@Throttle(STRICT)
 	@HttpCode(HttpStatus.OK)
 	@Post("login/request-code")
-	requestLoginCode(@Body() dto: EmailDto) {
-		return this.authService.requestLoginCode(dto);
+	requestLoginCode(@Body() dto: EmailDto, @Req() req: Request) {
+		return this.authService.requestLoginCode(dto, req);
 	}
 
 	@ApiOperation({ summary: "Login with a code · step 2: verify the code" })
@@ -172,8 +172,8 @@ export class AuthController {
 	@Throttle(STRICT)
 	@HttpCode(HttpStatus.OK)
 	@Post("forgot-password")
-	forgotPassword(@Body() dto: EmailDto) {
-		return this.authService.forgotPassword(dto);
+	forgotPassword(@Body() dto: EmailDto, @Req() req: Request) {
+		return this.authService.forgotPassword(dto, req);
 	}
 
 	@ApiOperation({

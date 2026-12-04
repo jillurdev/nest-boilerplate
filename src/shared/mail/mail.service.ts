@@ -1,95 +1,190 @@
-import { Injectable, Logger } from "@nestjs/common";
-import { Resend } from "resend";
+import {
+	Injectable,
+	InternalServerErrorException,
+	Logger,
+	Optional,
+} from "@nestjs/common";
 
 import { configs } from "@/config";
-import {
-	emailChangeEmail,
-	loginCodeEmail,
-	passwordChangedEmail,
-	passwordResetEmail,
-	verificationEmail,
-} from "./mail.templates";
 
-interface MailContent {
-	subject: string;
-	html: string;
-	text: string;
-}
+import { MailSenderService } from "./mail-sender.service";
+import { EmailJobData, MailOptions, SecurityRequestInfo } from "./mail.types";
+import { EmailQueueService } from "./queue/email-queue.service";
 
+const SEND_FAILED = "We were unable to send the email. Please try again later.";
+
+/**
+ * The only mail API the rest of the app uses.
+ *
+ * Delivery is automatic:
+ *   MAIL_QUEUE_ENABLED=true  -> BullMQ queue (Redis), retries, worker sends
+ *   MAIL_QUEUE_ENABLED=false -> sent directly through the MAIL_PROVIDER
+ *
+ * `critical: true`  -> awaits delivery and throws 500 if it fails (codes the user can't continue without)
+ * `critical: false` -> best effort in the background, never throws (alerts)
+ */
 @Injectable()
 export class MailService {
 	private readonly logger = new Logger(MailService.name);
-	private readonly resend: Resend | null;
 
-	constructor() {
-		this.resend = configs.mail.resendApiKey
-			? new Resend(configs.mail.resendApiKey)
-			: null;
+	constructor(
+		private readonly sender: MailSenderService,
+		@Optional() private readonly queue?: EmailQueueService,
+	) {}
 
-		if (!this.resend) {
-			this.logger.warn(
-				"RESEND_API_KEY is not set — emails will only be printed to the console",
-			);
-		}
+	sendVerificationEmail(
+		to: string,
+		name: string,
+		otp: string,
+		options: MailOptions = {},
+	) {
+		return this.dispatch({
+			to,
+			subject: `Verify your email — code ${otp}`,
+			template: "security/verify-email",
+			context: {
+				name,
+				otp,
+				expiresMinutes: configs.otp.expiresMinutes,
+				requestInfo: options.requestInfo,
+			},
+			identity: "SECURITY",
+			critical: options.critical,
+		});
 	}
 
-	sendVerificationEmail(to: string, name: string, code: string) {
-		return this.send(to, verificationEmail(name, code));
+	sendLoginCodeEmail(
+		to: string,
+		name: string,
+		otp: string,
+		options: MailOptions = {},
+	) {
+		return this.dispatch({
+			to,
+			subject: `Your login code — ${otp}`,
+			template: "security/login-code",
+			context: {
+				name,
+				otp,
+				expiresMinutes: configs.otp.expiresMinutes,
+				requestInfo: options.requestInfo,
+			},
+			identity: "SECURITY",
+			critical: options.critical,
+		});
 	}
 
-	sendPasswordResetEmail(to: string, name: string, code: string) {
-		return this.send(to, passwordResetEmail(name, code));
+	sendPasswordResetEmail(
+		to: string,
+		name: string,
+		otp: string,
+		options: MailOptions = {},
+	) {
+		return this.dispatch({
+			to,
+			subject: `Reset your password — code ${otp}`,
+			template: "security/reset-password",
+			context: {
+				name,
+				otp,
+				expiresMinutes: configs.otp.expiresMinutes,
+				requestInfo: options.requestInfo,
+			},
+			identity: "SECURITY",
+			critical: options.critical,
+		});
 	}
 
-	sendLoginCodeEmail(to: string, name: string, code: string) {
-		return this.send(to, loginCodeEmail(name, code));
+	sendEmailChangeCode(
+		to: string,
+		name: string,
+		otp: string,
+		options: MailOptions = {},
+	) {
+		return this.dispatch({
+			to,
+			subject: `Confirm your new email — code ${otp}`,
+			template: "security/email-change",
+			context: {
+				name,
+				otp,
+				expiresMinutes: configs.otp.expiresMinutes,
+				requestInfo: options.requestInfo,
+			},
+			identity: "SECURITY",
+			critical: options.critical,
+		});
 	}
 
-	sendEmailChangeCode(to: string, name: string, code: string) {
-		return this.send(to, emailChangeEmail(name, code));
+	/** Generic "something happened to your account" alert. Best effort. */
+	sendSecurityAlert(
+		to: string,
+		name: string,
+		alert: {
+			heading: string;
+			message: string;
+			subject?: string;
+			requestInfo?: SecurityRequestInfo;
+		},
+	) {
+		return this.dispatch({
+			to,
+			subject: alert.subject ?? alert.heading,
+			template: "security/security-alert",
+			context: {
+				name,
+				heading: alert.heading,
+				message: alert.message,
+				requestInfo: alert.requestInfo,
+			},
+			identity: "SECURITY",
+			critical: false,
+		});
 	}
 
-	sendPasswordChangedEmail(to: string, name: string) {
-		return this.send(to, passwordChangedEmail(name));
+	sendPasswordChangedEmail(
+		to: string,
+		name: string,
+		requestInfo?: SecurityRequestInfo,
+	) {
+		return this.sendSecurityAlert(to, name, {
+			heading: "Your password was changed",
+			message:
+				"Your password was just changed and all devices were logged out.",
+			requestInfo,
+		});
 	}
 
-	/** Never throws: a mail outage must not break the request. Returns success. */
-	private async send(to: string, content: MailContent): Promise<boolean> {
-		if (!this.resend) {
-			// Dev convenience only — never print mail bodies (OTPs) in production
-			if (!configs.app.isProduction) {
-				this.logger.log(`📧 To: ${to} | ${content.subject}\n${content.text}`);
-			} else {
-				this.logger.error(
-					`Cannot send "${content.subject}": mail not configured`,
-				);
-			}
-			return false;
-		}
+	// ─── Delivery ─────────────────────────────────────────────────
+
+	private async dispatch(job: EmailJobData): Promise<void> {
+		const critical = job.critical ?? false;
 
 		try {
-			const { error } = await this.resend.emails.send({
-				from: configs.mail.from,
-				to,
-				subject: content.subject,
-				html: content.html,
-				text: content.text,
-			});
-
-			if (error) {
-				this.logger.error(
-					`Resend rejected "${content.subject}": ${error.message}`,
-				);
-				return false;
+			if (this.queue) {
+				await this.queue.enqueue(job, { wait: critical });
+				return;
 			}
 
-			return true;
-		} catch (err) {
-			this.logger.error(
-				`Failed to send "${content.subject}"`,
-				err instanceof Error ? err.stack : String(err),
-			);
-			return false;
+			if (critical) {
+				await this.sender.send(job);
+				return;
+			}
+
+			// Best effort without a queue: send in the background
+			void this.sender.send(job).catch(error => this.logFailure(job, error));
+		} catch (error) {
+			this.logFailure(job, error);
+
+			if (critical) {
+				throw new InternalServerErrorException(SEND_FAILED);
+			}
 		}
+	}
+
+	private logFailure(job: EmailJobData, error: unknown) {
+		this.logger.error(
+			`Failed to send "${job.template}" to ${job.to}: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
 }

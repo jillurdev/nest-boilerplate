@@ -17,7 +17,7 @@ A clean, production-minded **NestJS 11 + Prisma 7 + PostgreSQL** starter. Clone 
 | **Security** | Helmet, CORS allow-list, global rate limit + stricter limits on auth routes, bcrypt, hashed refresh tokens & OTPs, OTP attempt limit + resend cooldown, anti user-enumeration |
 | **API shape** | One response envelope, one error envelope, request ids, pagination helper |
 | **DX** | Swagger with a **User API / Staff & Admin API dropdown** (`/api/docs`, off in production), env validation (Joi), ESLint + Prettier, Jest, Dockerfile, docker-compose, DB seed |
-| **Mail** | Resend, with console fallback in dev (no API key needed: codes are printed in the server console) |
+| **Mail** | Pick one provider with `MAIL_PROVIDER=resend` or `gmail`; Handlebars templates, optional BullMQ queue. Console fallback in dev |
 
 ## Quick start
 
@@ -34,7 +34,7 @@ npm run dev
 - Swagger: `http://localhost:8080/api/docs`
 - Health: `http://localhost:8080/api/v1/health`
 
-> With no `RESEND_API_KEY`, verification / reset codes are **printed in the server console** in development.
+> With no mail credentials in development, verification / login / reset codes are **printed in the server console**.
 
 Generate strong secrets:
 
@@ -83,7 +83,10 @@ src/
       stats/                 # /admin/stats (dashboard numbers)         │
       audit/                 # /admin/audit-logs                        ┘
   shared/
-    mail/                    # MailService (Resend) + templates
+    mail/                    # MailService (facade), MailSenderService, identities
+      templates/             # Handlebars: layouts/default.hbs, security/*.hbs
+      queue/                 # optional BullMQ queue + processor
+      providers/             # resend.provider.ts, gmail.provider.ts, create-mail-provider.ts
     audit/                   # AuditService (global): AuditService.log({...})
   types/express.d.ts         # typed req.user / req.id
 ```
@@ -205,6 +208,35 @@ Web apps should rely on the httpOnly cookies and ignore the tokens in the body; 
 Access tokens are stateless and short-lived (default 15 min), so a logout takes full effect when the access token expires. A suspended / banned user is blocked immediately because status is checked in the DB on every request.
 
 **Codes:** 6 digits (`OTP_LENGTH`), valid `OTP_EXPIRES_MINUTES` (10), max `OTP_MAX_ATTEMPTS` (5) tries, one new code per `OTP_RESEND_COOLDOWN_SECONDS` (60). Only a keyed hash is stored. Wrong email and wrong code give the same error, so attackers can't discover which emails are registered.
+
+## Email system
+
+Every email goes through **one** provider, chosen with `MAIL_PROVIDER` (`resend` or `gmail`).
+
+```env
+MAIL_PROVIDER=resend          # or: gmail
+MAIL_FROM="My App <noreply@mydomain.com>"
+MAIL_SUPPORT_EMAIL=support@mydomain.com
+MAIL_LOGO_URL=https://mydomain.com/logo.png   # optional
+MAIL_BRAND_COLOR=#16a34a
+
+# resend
+RESEND_API_KEY=re_xxx
+
+# gmail (App Password, not your normal password)
+MAIL_USER=you@gmail.com
+MAIL_PASSWORD=abcd efgh ijkl mnop
+```
+
+- **Resend:** verify your domain and use an address on it in `MAIL_FROM`.
+- **Gmail:** turn on 2-Step Verification, then create an App Password at <https://myaccount.google.com/apppasswords>. Gmail can only send as the logged-in account (~500 mails/day), so use Resend in production.
+- In `NODE_ENV=production` the chosen provider's credentials are **required**. In development leave them empty and emails are printed in the console.
+- **Templates:** Handlebars files in `src/shared/mail/templates/` (`layouts/default.hbs` + `security/*.hbs`), copied to `dist` by `nest-cli.json`. Each email also gets a text/plain alternative and a "request details" block (device, platform, IP, time).
+- **Add a template:** add it to `TemplateContextMap` in `mail.types.ts`, create the `.hbs` file, add a method to `MailService`.
+- **Sender identities:** `email-identities.ts` derives `security@`, `support@`, `system@` from the domain of `MAIL_FROM` (Gmail keeps its single address).
+- **`critical`:** `critical: true` waits for delivery and returns a 500 if it fails (registration and email-change codes). `critical: false` is best effort and never fails the request (alerts, and the anonymous resend / login-code / forgot-password routes, so responses can't reveal whether an email exists).
+- **Optional queue:** `MAIL_QUEUE_ENABLED=true` + `REDIS_URL` sends through BullMQ (3 attempts, exponential backoff). Default is off and needs no Redis. The worker runs inside the API process; to scale it separately, run a second Nest app that imports `MailModule`.
+- Add another provider (SES, Mailgun ...): implement `MailProvider` in `shared/mail/providers/`, add a `case` in `create-mail-provider.ts` and the value in `env.validation.ts`.
 
 ## Audit log
 

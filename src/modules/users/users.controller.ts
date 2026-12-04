@@ -95,8 +95,9 @@ export class UsersController {
 	requestEmailChange(
 		@CurrentUser("id") userId: string,
 		@Body() dto: RequestEmailChangeDto,
+		@Req() req: Request,
 	) {
-		return this.usersService.requestEmailChange(userId, dto);
+		return this.usersService.requestEmailChange(userId, dto, req);
 	}
 
 	@ApiOperation({ summary: "Change email · step 2: confirm with the code" })

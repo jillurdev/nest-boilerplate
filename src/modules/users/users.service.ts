@@ -25,6 +25,7 @@ import {
 import { OtpService } from "@/modules/auth/otp.service";
 import { NotificationsService } from "@/modules/notifications/notifications.service";
 import { AuditService } from "@/shared/audit/audit.service";
+import { buildRequestInfo } from "@/common/utils/request-info.util";
 import { MailService } from "@/shared/mail/mail.service";
 
 import { ChangePasswordDto } from "./dto/change-password.dto";
@@ -165,7 +166,11 @@ export class UsersService {
 			title: AppMessages.notification.passwordChangedTitle,
 			body: AppMessages.notification.passwordChangedBody,
 		});
-		void this.mail.sendPasswordChangedEmail(user.email, user.fullName);
+		void this.mail.sendPasswordChangedEmail(
+			user.email,
+			user.fullName,
+			buildRequestInfo(req),
+		);
 
 		return respond(null, AppMessages.user.passwordChanged);
 	}
@@ -174,7 +179,11 @@ export class UsersService {
 	// Email change (code is sent to the NEW address)
 	// ═══════════════════════════════════════════════════════════════
 
-	async requestEmailChange(userId: string, dto: RequestEmailChangeDto) {
+	async requestEmailChange(
+		userId: string,
+		dto: RequestEmailChangeDto,
+		req: Request,
+	) {
 		const user = await this.prisma.findUserByIdOrThrow(userId);
 
 		if (!(await comparePassword(dto.password, user.passwordHash))) {
@@ -203,7 +212,10 @@ export class UsersService {
 			);
 		}
 
-		await this.mail.sendEmailChangeCode(dto.newEmail, user.fullName, code);
+		await this.mail.sendEmailChangeCode(dto.newEmail, user.fullName, code, {
+			requestInfo: buildRequestInfo(req),
+			critical: true,
+		});
 
 		return respond(
 			{ newEmail: dto.newEmail },

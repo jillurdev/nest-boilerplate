@@ -18,6 +18,30 @@ const sameSite = (e.COOKIE_SAME_SITE || "lax").toLowerCase() as
 
 const isProduction = e.NODE_ENV === "production";
 
+const mailProvider = (e.MAIL_PROVIDER || "resend").toLowerCase() as
+	| "resend"
+	| "gmail";
+
+/** "Display Name <address@domain>" or a bare address -> { name, email } */
+function parseFrom(value: string, fallbackName: string) {
+	const match = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(value);
+
+	return match
+		? { name: match[1].trim() || fallbackName, email: match[2].trim() }
+		: { name: fallbackName, email: value.trim() };
+}
+
+const appName = e.APP_NAME || "Nest Boilerplate";
+
+// Gmail can only send as the authenticated account, so it is the default sender there
+const mailFrom = parseFrom(
+	e.MAIL_FROM ||
+		(mailProvider === "gmail" && e.MAIL_USER
+			? e.MAIL_USER
+			: "noreply@yourdomain.com"),
+	appName,
+);
+
 export const configs = {
 	// ─── App ─────────────────────────────────
 	app: {
@@ -72,8 +96,29 @@ export const configs = {
 
 	// ─── Mail (Resend) ───────────────────────
 	mail: {
-		resendApiKey: e.RESEND_API_KEY || "",
-		from: e.MAIL_FROM || "Nest Boilerplate <noreply@yourdomain.com>",
+		/** Which provider actually sends emails: "resend" | "gmail" */
+		provider: mailProvider,
+		/** Default sender, parsed from MAIL_FROM ("Name <address>") */
+		fromName: mailFrom.name,
+		fromEmail: mailFrom.email,
+		supportEmail: e.MAIL_SUPPORT_EMAIL || mailFrom.email,
+		/** Absolute https URL of your logo for the email header (optional) */
+		logoUrl: e.MAIL_LOGO_URL || "",
+		brandColor: e.MAIL_BRAND_COLOR || "#16a34a",
+		/** true: send through a BullMQ queue (needs Redis) with retries */
+		queueEnabled: toBool(e.MAIL_QUEUE_ENABLED, false),
+		resend: {
+			apiKey: e.RESEND_API_KEY || "",
+		},
+		gmail: {
+			user: e.MAIL_USER || "",
+			// Google shows App Passwords as "abcd efgh ijkl mnop": spaces are ignored
+			appPassword: (e.MAIL_PASSWORD || "").replace(/\s+/g, ""),
+		},
+	},
+
+	redis: {
+		url: e.REDIS_URL || "",
 	},
 
 	// ─── Rate limiting ───────────────────────

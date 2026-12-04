@@ -22,6 +22,7 @@ import {
 	safeEqual,
 	sha256,
 } from "@/common/utils/hash.util";
+import { buildRequestInfo } from "@/common/utils/request-info.util";
 import { getClientIp, getUserAgent } from "@/common/utils/request.util";
 import { configs } from "@/config";
 import { PrismaService } from "@/database/prisma/prisma.service";
@@ -91,7 +92,7 @@ export class AuthService {
 		});
 
 		if (needsVerification) {
-			await this.sendOtp(user, OtpType.EMAIL_VERIFICATION);
+			await this.sendOtp(user, OtpType.EMAIL_VERIFICATION, req, true);
 
 			return respond(
 				{ email: user.email },
@@ -152,11 +153,11 @@ export class AuthService {
 		);
 	}
 
-	async resendVerificationOtp(dto: EmailDto) {
+	async resendVerificationOtp(dto: EmailDto, req: Request) {
 		const user = await this.prisma.findUserByEmail(dto.email);
 
 		if (user && !user.isVerified) {
-			await this.sendOtp(user, OtpType.EMAIL_VERIFICATION);
+			await this.sendOtp(user, OtpType.EMAIL_VERIFICATION, req);
 		}
 
 		return respond(null, AppMessages.auth.otpSent);
@@ -202,11 +203,11 @@ export class AuthService {
 	}
 
 	/** Step 1 of code login: email me a 6-digit code. Always answers the same way. */
-	async requestLoginCode(dto: EmailDto) {
+	async requestLoginCode(dto: EmailDto, req: Request) {
 		const user = await this.prisma.findUserByEmail(dto.email);
 
 		if (user && user.status === UserStatus.ACTIVE) {
-			await this.sendOtp(user, OtpType.LOGIN);
+			await this.sendOtp(user, OtpType.LOGIN, req);
 		}
 
 		return respond(null, AppMessages.auth.otpSent);
@@ -330,11 +331,11 @@ export class AuthService {
 	// 4. Password reset (6-digit code)
 	// ═══════════════════════════════════════════════════════════════
 
-	async forgotPassword(dto: EmailDto) {
+	async forgotPassword(dto: EmailDto, req: Request) {
 		const user = await this.prisma.findUserByEmail(dto.email);
 
 		if (user && user.status !== UserStatus.BANNED) {
-			await this.sendOtp(user, OtpType.PASSWORD_RESET);
+			await this.sendOtp(user, OtpType.PASSWORD_RESET, req);
 		}
 
 		// Always the same answer: never reveal whether the email is registered
@@ -377,7 +378,11 @@ export class AuthService {
 			title: AppMessages.notification.passwordChangedTitle,
 			body: AppMessages.notification.passwordChangedBody,
 		});
-		void this.mail.sendPasswordChangedEmail(user.email, user.fullName);
+		void this.mail.sendPasswordChangedEmail(
+			user.email,
+			user.fullName,
+			buildRequestInfo(req),
+		);
 
 		return respond(null, AppMessages.auth.passwordResetSuccess);
 	}
@@ -451,21 +456,48 @@ export class AuthService {
 		}
 	}
 
-	/** Issues a code and emails it, unless one was sent moments ago (cooldown). */
-	private async sendOtp(user: User, type: OtpType) {
+	/**
+	 * Issues a code and emails it, unless one was sent moments ago (cooldown).
+	 * `critical`: wait for delivery and fail the request if the email can't be sent.
+	 * Anonymous endpoints (resend / login code / forgot password) stay non-critical so
+	 * their response never reveals whether an email is registered.
+	 */
+	private async sendOtp(
+		user: User,
+		type: OtpType,
+		req: Request,
+		critical = false,
+	) {
 		const code = await this.otp.issue(user.id, type);
 
 		if (!code) return;
 
+		const options = { requestInfo: buildRequestInfo(req), critical };
+
 		switch (type) {
 			case OtpType.EMAIL_VERIFICATION:
-				await this.mail.sendVerificationEmail(user.email, user.fullName, code);
+				await this.mail.sendVerificationEmail(
+					user.email,
+					user.fullName,
+					code,
+					options,
+				);
 				break;
 			case OtpType.LOGIN:
-				await this.mail.sendLoginCodeEmail(user.email, user.fullName, code);
+				await this.mail.sendLoginCodeEmail(
+					user.email,
+					user.fullName,
+					code,
+					options,
+				);
 				break;
 			case OtpType.PASSWORD_RESET:
-				await this.mail.sendPasswordResetEmail(user.email, user.fullName, code);
+				await this.mail.sendPasswordResetEmail(
+					user.email,
+					user.fullName,
+					code,
+					options,
+				);
 				break;
 		}
 	}

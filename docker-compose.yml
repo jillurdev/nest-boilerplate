@@ -16,6 +16,13 @@ services:
       timeout: 5s
       retries: 10
 
+  # Only needed when MAIL_QUEUE_ENABLED=true
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+
   api:
     build: .
     restart: unless-stopped
@@ -26,6 +33,7 @@ services:
     environment:
       NODE_ENV: production
       DATABASE_URL: postgresql://postgres:postgres@db:5432/nest_boilerplate?schema=public
+      REDIS_URL: redis://redis:6379
     ports:
       - "8080:8080"
 
